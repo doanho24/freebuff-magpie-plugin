@@ -1,0 +1,390 @@
+/**
+ * Freebuff Magpie Plugin
+ *
+ * Provides OpenAI-compatible chat completions via Freebuff official CLI.
+ * Uses PTY wrapper to interact with the TUI safely without API bans.
+ */
+import { spawn } from 'child_process';
+import { PTYWorker, discoverActiveSessions, } from './pty-worker.js';
+export class FreebuffPluginError extends Error {
+    code;
+    retryable;
+    constructor(code, message, retryable = false) {
+        super(message);
+        this.name = 'FreebuffPluginError';
+        this.code = code;
+        this.retryable = retryable;
+    }
+}
+// Model mapping: OpenAI-style ID -> Freebuff internal
+const MODEL_MAP = {
+    'deepseek-v4-flash': 'deepseek/deepseek-v4-flash',
+    'deepseek-v4.1-flash': 'deepseek/deepseek-v4.1-flash',
+    'deepseek-v4.1-flash-fast': 'deepseek/deepseek-v4.1-flash-fast',
+    'deepseek-v4.1-flash-efficient': 'deepseek/deepseek-v4.1-flash-efficient',
+    'glm-5.3-flash': 'z-ai/glm-5.3-flash',
+    'solar-pro4': 'upstage/solar-pro4',
+    'solar-mini4.5': 'upstage/solar-mini4.5',
+    'kimi-k3-eco': 'crof/kimi-k3-eco',
+    'mimo-v2.5': 'mimo/mimo-v2.5',
+};
+const DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash';
+function resolveModel(requested, fallback) {
+    if (requested && MODEL_MAP[requested])
+        return MODEL_MAP[requested];
+    if (requested && Object.values(MODEL_MAP).includes(requested))
+        return requested;
+    return fallback || DEFAULT_MODEL;
+}
+function formatMessages(messages) {
+    if (messages.length === 1 && messages[0].role === 'user') {
+        return messages[0].content;
+    }
+    const parts = [];
+    for (const m of messages) {
+        if (m.role === 'system')
+            parts.push(`[system]\n${m.content}`);
+        else if (m.role === 'assistant')
+            parts.push(`[assistant]\n${m.content}`);
+        else
+            parts.push(`[user]\n${m.content}`);
+    }
+    return parts.join('\n\n');
+}
+function estimateTokens(text) {
+    return Math.ceil(text.length / 4);
+}
+/**
+ * Freebuff Plugin for Magpie
+ */
+export class FreebuffPlugin {
+    config;
+    worker = null;
+    lastConversationId = null;
+    listeners = new Set();
+    queue = Promise.resolve();
+    closed = false;
+    constructor(config = {}) {
+        this.config = {
+            ...config,
+            model: config.model || DEFAULT_MODEL,
+            timeout: config.timeout ?? 600000,
+            maxRetries: config.maxRetries ?? 2,
+            cliPath: config.cliPath || 'freebuff',
+            cwd: config.cwd || process.cwd(),
+        };
+    }
+    /**
+     * List available models
+     */
+    async listModels() {
+        const models = Object.keys(MODEL_MAP).map((id, idx) => ({
+            id,
+            object: 'model',
+            created: 1700000000 + idx,
+            owned_by: 'freebuff',
+        }));
+        for (const internal of Object.values(MODEL_MAP)) {
+            if (!models.find((m) => m.id === internal)) {
+                models.push({
+                    id: internal,
+                    object: 'model',
+                    created: 1700000000,
+                    owned_by: 'freebuff',
+                });
+            }
+        }
+        return models;
+    }
+    /**
+     * Current session info (remaining time, quota, expiry).
+     * Reads live session files + PTY-parsed state; no request needed.
+     */
+    getSessionInfo() {
+        if (this.worker)
+            return this.worker.getSessionInfo();
+        // No worker yet: read active session files directly so remaining time is
+        // available before the first request.
+        const sessions = discoverActiveSessions({
+            email: this.config.email,
+            accountsDir: this.config.accountsDir,
+            configDir: this.config.configDir,
+        });
+        const active = sessions.find((s) => s.isAlive) || sessions[0];
+        if (active) {
+            const now = Date.now();
+            const timeLeftMs = active.expiresAt !== null ? Math.max(0, active.expiresAt - now) : null;
+            return {
+                freebucks: active.freebucks,
+                timeLeftMs,
+                timeLeftText: active.timeLeftText,
+                dailyResetMs: active.dailyResetMs,
+                dailyResetAt: active.dailyResetAt,
+                sessionEndsAt: active.sessionEndsAt,
+                expiresAt: active.expiresAt,
+                instanceId: active.instanceId,
+                ownerPid: active.ownerPid,
+                conversationId: this.lastConversationId || active.conversationId,
+                model: active.model,
+                ageMs: active.ageMs,
+                warning: active.warning,
+                matchedPatterns: active.matchedPatterns,
+            };
+        }
+        return {
+            freebucks: null,
+            timeLeftMs: null,
+            timeLeftText: null,
+            dailyResetMs: null,
+            dailyResetAt: null,
+            sessionEndsAt: null,
+            expiresAt: null,
+            instanceId: null,
+            ownerPid: null,
+            conversationId: this.lastConversationId,
+            model: null,
+            ageMs: null,
+            warning: null,
+            matchedPatterns: [],
+        };
+    }
+    /** Last conversation id returned by the CLI (for --continue). */
+    getConversationId() {
+        return this.lastConversationId || this.worker?.getSessionInfo().conversationId || null;
+    }
+    /**
+     * Check if CLI is available
+     */
+    async checkCLI() {
+        return new Promise((resolve) => {
+            const proc = spawn(this.config.cliPath, ['--version'], { shell: true });
+            let output = '';
+            proc.stdout.on('data', (data) => {
+                output += data.toString();
+            });
+            proc.stderr.on('data', (data) => {
+                output += data.toString();
+            });
+            proc.on('close', (code) => {
+                if (code === 0) {
+                    const match = output.match(/(\d+\.\d+\.\d+)/);
+                    resolve({ installed: true, version: match?.[1] || output.trim() });
+                }
+                else {
+                    resolve({ installed: false, error: `Exit code ${code}: ${output}` });
+                }
+            });
+            proc.on('error', (err) => {
+                resolve({ installed: false, error: err.message });
+            });
+        });
+    }
+    workerConfig() {
+        return {
+            cliPath: this.config.cliPath,
+            cwd: this.config.cwd,
+            model: this.config.model,
+            email: this.config.email,
+            accountsDir: this.config.accountsDir,
+            configDir: this.config.configDir,
+            accountConfigDir: this.config.accountConfigDir,
+            cleanStaleSessions: this.config.cleanStaleSessions ?? true,
+            ptyFallbackGraceMs: this.config.ptyFallbackGraceMs,
+            timeout: this.config.timeout,
+            readyTimeout: this.config.readyTimeout,
+            keepaliveInterval: this.config.keepaliveInterval ?? this.config.heartbeatInterval,
+            pollInterval: this.config.pollInterval,
+            maxRetries: this.config.maxRetries,
+            debug: this.config.debug,
+        };
+    }
+    async ensureWorker() {
+        if (this.closed)
+            throw new FreebuffPluginError('closed', 'Plugin has been closed');
+        if (this.worker?.isActive())
+            return this.worker;
+        const events = {
+            onEvent: (event) => {
+                for (const listener of this.listeners)
+                    listener(event);
+            },
+            onWarning: (warning) => {
+                if (this.config.debug)
+                    process.stderr.write(`[freebuff-plugin] ${warning}\n`);
+            },
+        };
+        const worker = new PTYWorker(this.workerConfig(), events);
+        await worker.start();
+        this.worker = worker;
+        return worker;
+    }
+    /** Serialize CLI interactions — the free tier has a single slot. */
+    enqueue(task) {
+        const run = this.queue.then(task, task);
+        this.queue = run.then(() => undefined, () => undefined);
+        return run;
+    }
+    /**
+     * Create a chat completion (non-streaming)
+     */
+    async createChatCompletion(request) {
+        const model = resolveModel(request.model, this.config.model);
+        const prompt = formatMessages(request.messages);
+        if (!prompt.trim()) {
+            throw new FreebuffPluginError('user_error', 'No prompt content in messages', false);
+        }
+        const result = await this.enqueue(async () => {
+            const worker = await this.ensureWorker();
+            return worker.runPrompt(prompt, {
+                timeout: this.config.timeout,
+                maxRetries: this.config.maxRetries,
+                // Stateless OpenAI-style requests: do not continue a prior chat,
+                // matching freebuff-cli-bridge behavior (fresh conversation each request).
+            });
+        });
+        if (!result.ok) {
+            throw new FreebuffPluginError(result.code || 'error', result.error || 'freebuff CLI returned an error', result.retryable ?? false);
+        }
+        if (result.conversationId)
+            this.lastConversationId = result.conversationId;
+        const content = result.text || '';
+        return {
+            id: `freebuff-${Date.now()}`,
+            object: 'chat.completion',
+            created: Math.floor(Date.now() / 1000),
+            model,
+            choices: [
+                {
+                    index: 0,
+                    message: { role: 'assistant', content },
+                    finish_reason: 'stop',
+                },
+            ],
+            usage: {
+                prompt_tokens: estimateTokens(prompt),
+                completion_tokens: estimateTokens(content),
+                total_tokens: estimateTokens(prompt) + estimateTokens(content),
+            },
+        };
+    }
+    /**
+     * Create a streaming chat completion (SSE chunks as `data: ...\n\n`).
+     * Streams content/reasoning deltas as they appear in the CLI output.
+     */
+    async *createStreamingChatCompletion(request) {
+        const model = resolveModel(request.model, this.config.model);
+        const prompt = formatMessages(request.messages);
+        if (!prompt.trim()) {
+            throw new FreebuffPluginError('user_error', 'No prompt content in messages', false);
+        }
+        const id = `freebuff-${Date.now()}`;
+        const created = Math.floor(Date.now() / 1000);
+        const pending = [];
+        let wake = null;
+        let finished = false;
+        let emittedContent = false;
+        let listener = null;
+        const sse = (delta, finishReason) => `data: ${JSON.stringify({
+            id,
+            object: 'chat.completion.chunk',
+            created,
+            model,
+            choices: [{ index: 0, delta, finish_reason: finishReason }],
+        })}\n\n`;
+        const runPromise = this.enqueue(async () => {
+            const worker = await this.ensureWorker();
+            // Attach only when this request actually starts so queued requests
+            // never receive another request's deltas.
+            listener = (event) => {
+                if (event.type === 'content' || event.type === 'reasoning') {
+                    pending.push(event);
+                    if (event.type === 'content' && event.text)
+                        emittedContent = true;
+                }
+                else if (event.type === 'result') {
+                    pending.push(event);
+                    finished = true;
+                }
+                wake?.();
+                wake = null;
+            };
+            this.listeners.add(listener);
+            return worker.runPrompt(prompt, {
+                timeout: this.config.timeout,
+                maxRetries: this.config.maxRetries,
+                // Stateless per request (no --continue), matching freebuff-cli-bridge.
+            });
+        });
+        // swallow unhandled rejection; surfaced below
+        runPromise.catch(() => {
+            finished = true;
+            wake?.();
+            wake = null;
+        });
+        try {
+            yield sse({ role: 'assistant' }, null);
+            while (true) {
+                while (pending.length > 0) {
+                    const event = pending.shift();
+                    if (event.type === 'content') {
+                        if (event.text)
+                            yield sse({ content: event.text }, null);
+                    }
+                    else if (event.type === 'reasoning') {
+                        if (event.text)
+                            yield sse({ reasoning_content: event.text }, null);
+                    }
+                    else if (event.type === 'result') {
+                        if (!emittedContent && event.text) {
+                            yield sse({ content: event.text }, null);
+                        }
+                        if (!event.ok) {
+                            throw new FreebuffPluginError(event.code || 'error', event.error || 'freebuff CLI returned an error', event.retryable ?? false);
+                        }
+                        // Deliberately not retained: each request is stateless.
+                        yield sse({}, 'stop');
+                        yield 'data: [DONE]\n\n';
+                        return;
+                    }
+                }
+                if (finished)
+                    break;
+                await new Promise((resolve) => {
+                    wake = resolve;
+                });
+            }
+            const result = await runPromise;
+            if (!result.ok) {
+                throw new FreebuffPluginError(result.code || 'error', result.error || 'freebuff CLI returned an error', result.retryable ?? false);
+            }
+            if (!emittedContent && result.text)
+                yield sse({ content: result.text }, null);
+            if (result.conversationId)
+                this.lastConversationId = result.conversationId;
+            yield sse({}, 'stop');
+            yield 'data: [DONE]\n\n';
+        }
+        finally {
+            if (listener)
+                this.listeners.delete(listener);
+        }
+    }
+    /**
+     * Cleanup resources
+     */
+    async close() {
+        this.closed = true;
+        if (this.worker) {
+            const worker = this.worker;
+            this.worker = null;
+            await worker.stop();
+        }
+    }
+}
+// Default export
+export default FreebuffPlugin;
+// Factory function for Magpie integration
+export function createFreebuffPlugin(config) {
+    return new FreebuffPlugin(config);
+}
+//# sourceMappingURL=index.js.map

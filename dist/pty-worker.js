@@ -881,7 +881,7 @@ function snapshotChatFiles(roots) {
     return snap;
 }
 function readChatAnswer(files, prompt, emitted) {
-    const out = { answer: '', conversationId: '', userSeen: false, error: '', deltas: [] };
+    const out = { answer: '', conversationId: '', userSeen: false, error: '', truncated: 0, deltas: [] };
     for (const file of files) {
         let messages;
         try {
@@ -896,9 +896,19 @@ function readChatAnswer(files, prompt, emitted) {
         let userIndex = -1;
         for (let i = messages.length - 1; i >= 0; i -= 1) {
             const m = messages[i];
-            if (m?.variant === 'user' && m?.content === prompt) {
+            if (m?.variant !== 'user')
+                continue;
+            const content = typeof m?.content === 'string' ? m.content : '';
+            if (content === prompt) {
                 userIndex = i;
                 break;
+            }
+            // The CLI recorded only a suffix of what we sent: the TUI input was cut
+            // off (seen with a ~280KB single PTY write arriving as "der>").
+            if (content && prompt.length > content.length && prompt.endsWith(content)) {
+                out.truncated = content.length;
+                out.conversationId = path.basename(path.dirname(file));
+                return out;
             }
         }
         if (userIndex < 0)
@@ -1374,7 +1384,28 @@ export class PTYWorker {
         if (!this.isRunning)
             throw new Error('PTY worker is not running');
         this.lastPromptSentAt = Date.now();
-        this.write(`${prompt}\r`);
+        await this.writePromptText(prompt);
+    }
+    /**
+     * Deliver a prompt into the TUI input box.
+     *
+     * Wrapped in bracketed paste (\x1b[200~ … \x1b[201~) so the TUI treats the
+     * whole payload as one paste event (newlines stay literal, nothing submits
+     * early), and chunked so ConPTY input buffers never drop bytes — a single
+     * ~280KB write was observed arriving as just the last 4 characters.
+     */
+    async writePromptText(prompt) {
+        const PASTE_START = '\x1b[200~';
+        const PASTE_END = '\x1b[201~';
+        const CHUNK = 1000;
+        this.write(PASTE_START);
+        for (let i = 0; i < prompt.length; i += CHUNK) {
+            this.write(prompt.slice(i, i + CHUNK));
+            await sleep(5);
+        }
+        this.write(PASTE_END);
+        await sleep(30);
+        this.write('\r');
     }
     /** Send raw input to the CLI. */
     async sendInput(input) {
@@ -1530,7 +1561,7 @@ export class PTYWorker {
         };
         this.exitListeners.add(onExitCapture);
         try {
-            this.write(`${prompt}\r`);
+            await this.writePromptText(prompt);
             while (Date.now() < deadline && this.isRunning) {
                 const candidates = this.conversationId
                     ? listChatFiles(roots).filter((file) => path.basename(path.dirname(file)) === this.conversationId)
@@ -1546,6 +1577,18 @@ export class PTYWorker {
                     }
                     if (chat.userSeen)
                         chatUserSeen = true;
+                    if (chat.truncated) {
+                        this.conversationId = chat.conversationId || this.conversationId;
+                        return {
+                            type: 'result',
+                            ok: false,
+                            text: '',
+                            conversationId: this.conversationId || '',
+                            error: `Freebuff CLI received a truncated prompt (${chat.truncated} of ${prompt.length} chars recorded). The TUI input was cut off.`,
+                            code: 'user_error',
+                            retryable: false,
+                        };
+                    }
                     if (chat.error) {
                         chatError = chat.error;
                         conversationId = chat.conversationId || conversationId;

@@ -235,6 +235,15 @@ export declare class PTYWorker {
     private waitForChange;
     /** Send a prompt to the CLI (legacy fire-and-forget API). */
     sendPrompt(prompt: string): Promise<void>;
+    /**
+     * Deliver a prompt into the TUI input box.
+     *
+     * Wrapped in bracketed paste (\x1b[200~ … \x1b[201~) so the TUI treats the
+     * whole payload as one paste event (newlines stay literal, nothing submits
+     * early), and chunked so ConPTY input buffers never drop bytes — a single
+     * ~280KB write was observed arriving as just the last 4 characters.
+     */
+    private writePromptText;
     /** Send raw input to the CLI. */
     sendInput(input: string): Promise<void>;
     /** Get current raw output buffer. */

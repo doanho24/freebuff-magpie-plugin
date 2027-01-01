@@ -135,6 +135,8 @@ export interface RunPromptOptions {
   timeout?: number;
   maxRetries?: number;
   conversationId?: string;
+  /** Reset the CLI chat with `/new` before sending this prompt (stateless requests). */
+  freshChat?: boolean;
 }
 
 export class PTYWorkerError extends Error {
@@ -1151,6 +1153,7 @@ export class PTYWorker {
   private emittedKeys = new Map<string, number>();
   private ptyLineCursor = 0;
   private lastChatDeltaAt = 0;
+  private promptCount = 0;
   private waiters = new Set<() => void>();
 
   constructor(config: PTYWorkerConfig, events: PTYWorkerEvents = {}) {
@@ -1237,6 +1240,7 @@ export class PTYWorker {
     this.warnedExpiry = false;
     this.answeredProbes.clear();
     this.emittedKeys.clear();
+    this.promptCount = 0;
 
     if (active) {
       this.applyLiveSession(active);
@@ -1631,7 +1635,7 @@ export class PTYWorker {
           continue;
         }
       }
-      const result = await this.executePromptOnce(prompt, timeout);
+      const result = await this.executePromptOnce(prompt, timeout, options.freshChat === true);
       last = result;
       if (result.ok) {
         this.events.onEvent?.(result);
@@ -1666,8 +1670,15 @@ export class PTYWorker {
   private async executePromptOnce(
     prompt: string,
     timeout: number,
+    freshChat = false,
   ): Promise<Extract<BridgeEvent, { type: 'result' }>> {
     this.busy = true;
+    if (freshChat && this.promptCount > 0) {
+      // TUI slash command `/new` (aliases n, clear, c, reset) clears the chat history.
+      this.write('/new\r');
+      await sleep(400);
+    }
+    this.promptCount += 1;
     const started = Date.now();
     const deadline = started + Math.max(15000, timeout);
     const roots = resolveChatRoot(this.config.accountsDir, this.config.configDir, this.config.email);

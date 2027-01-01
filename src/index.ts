@@ -14,6 +14,15 @@ import {
   type PTYWorkerEvents,
   type SessionInfo,
 } from './pty-worker.js';
+import {
+  loginWithCli,
+  logoutAccount,
+  startBrowserSignIn,
+  type MagpieAuthFailed,
+  type MagpieAuthSuccess,
+} from './login.js';
+
+export * from './login.js';
 
 // Types
 export interface FreebuffConfig {
@@ -85,7 +94,7 @@ export class FreebuffPluginError extends Error {
 }
 
 // Model mapping: OpenAI-style ID -> Freebuff internal
-const MODEL_MAP: Record<string, string> = {
+export const MODEL_MAP: Record<string, string> = {
   'deepseek-v4-flash': 'deepseek/deepseek-v4-flash',
   'deepseek-v4.1-flash': 'deepseek/deepseek-v4.1-flash',
   'deepseek-v4.1-flash-fast': 'deepseek/deepseek-v4.1-flash-fast',
@@ -97,7 +106,7 @@ const MODEL_MAP: Record<string, string> = {
   'mimo-v2.5': 'mimo/mimo-v2.5',
 };
 
-const DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash';
+export const DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash';
 
 function resolveModel(requested?: string, fallback?: string): string {
   if (requested && MODEL_MAP[requested]) return MODEL_MAP[requested];
@@ -324,6 +333,7 @@ export class FreebuffPlugin {
         maxRetries: this.config.maxRetries,
         // Stateless OpenAI-style requests: do not continue a prior chat,
         // matching freebuff-cli-bridge behavior (fresh conversation each request).
+        freshChat: true,
       });
     });
 
@@ -409,6 +419,7 @@ export class FreebuffPlugin {
         timeout: this.config.timeout,
         maxRetries: this.config.maxRetries,
         // Stateless per request (no --continue), matching freebuff-cli-bridge.
+        freshChat: true,
       });
     });
     // swallow unhandled rejection; surfaced below
@@ -478,6 +489,27 @@ export class FreebuffPlugin {
       this.worker = null;
       await worker.stop();
     }
+  }
+
+  /** Sign in via browser (official CLI code flow) and store the account credentials. */
+  async login(options: { open?: boolean; pollMs?: number; timeoutMs?: number } = {}): Promise<MagpieAuthSuccess | MagpieAuthFailed> {
+    const method = await startBrowserSignIn(options);
+    return method.callback();
+  }
+
+  /** Remove stored credentials and live session files for this account. */
+  async logout(): Promise<{ removed: string[] }> {
+    await this.close();
+    return logoutAccount({
+      email: this.config.email,
+      configDir: this.config.accountConfigDir,
+      accountsDir: this.config.accountsDir,
+    });
+  }
+
+  /** Run the official `freebuff login` command in a terminal (interactive). */
+  async loginWithCli(env: NodeJS.ProcessEnv = process.env): Promise<{ code: number | null }> {
+    return loginWithCli(this.config.cliPath!, env);
   }
 }
 

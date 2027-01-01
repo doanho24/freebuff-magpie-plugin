@@ -3,13 +3,16 @@
 Magpie plugin that routes chat completions through the official **Freebuff CLI** via a PTY wrapper.
 
 - Repo: https://github.com/doanho24/freebuff-magpie-plugin
-- Entry point: `dist/index.js`
+- Magpie entry: `dist/magpie.js` (package `main` / `exports["./server"]`)
+- Library entry: `dist/index.js`
 - Node.js >= 18
 
 ## Features
 
 | Feature | Status |
 |---|---|
+| Magpie provider (`freebuff-magpie/freebuff`) | Yes |
+| Browser sign-in + authToken sign-in | Yes (`magpie plugin login freebuff-magpie`) |
 | OpenAI-style `createChatCompletion` | Yes |
 | Streaming SSE via `createStreamingChatCompletion` | Yes (`chat.completion.chunk`, `[DONE]`) |
 | Session remaining time / quota (`getSessionInfo`) | Yes — reads `freebuff-live-<pid>.json` + UI text |
@@ -17,74 +20,104 @@ Magpie plugin that routes chat completions through the official **Freebuff CLI**
 | Stale live-file cleanup | Yes (on start/stop) |
 | Error classification + retries | Yes (`session_expired`, `auth`, `quota`, `user_error`, ...) |
 | PTY backends | `node-pty` → `Bun.spawn` → `child_process` fallback |
-| Stateless per request | Yes (no `--continue` between requests) |
+| Stateless per request | Yes (`/new` before each prompt, no `--continue`) |
 
-## Installation
+## Prerequisites
 
-```bash
-# 1. Official Freebuff CLI
+1. Official Freebuff CLI installed and `freebuff --version` works.
+2. Magpie (bundled Bun).
+3. Optional: `node-pty` for ConPTY (auto-installed; falls back to Bun's terminal / `child_process` if missing).
+
+Install the CLI:
+
+```powershell
 npm install -g freebuff
-freebuff login
+```
 
-# 2. Clone this repo
+## Install into Magpie
+
+### From GitHub
+
+```powershell
+magpie plugin add github:doanho24/freebuff-magpie-plugin
+```
+
+### From a local checkout
+
+```powershell
 git clone https://github.com/doanho24/freebuff-magpie-plugin.git
 cd freebuff-magpie-plugin
-
-# 3. Install deps + build
 npm install
 npm run build
+magpie plugin add .
 ```
 
-## Magpie configuration
+### Windows cmd (Command Prompt)
 
-Add a provider in your Magpie config (for example `~/.config/magpie/config.json`):
-
-```json
-{
-  "providers": {
-    "freebuff": {
-      "type": "plugin",
-      "path": "<path-to-repo>/dist/index.js",
-      "config": {
-        "cliPath": "<path-to-freebuff.exe>",
-        "email": "<your-account-email>",
-        "model": "deepseek/deepseek-v4.1-flash",
-        "timeout": 600000,
-        "maxRetries": 2
-      }
-    }
-  }
-}
+```bat
+npm install -g freebuff
+magpie plugin add github:doanho24/freebuff-magpie-plugin
+magpie plugin login freebuff-magpie
+magpie provider test freebuff-magpie freebuff
 ```
 
-Or install it as a local package:
+### Windows PowerShell
 
-```bash
-cd ~/.config/magpie/plugins
-npm install <path-to-repo>
+```powershell
+npm install -g freebuff
+magpie plugin add github:doanho24/freebuff-magpie-plugin
+magpie plugin login freebuff-magpie
+magpie provider test freebuff-magpie freebuff
 ```
 
-## Config options
+## Login
+
+```powershell
+magpie plugin login freebuff-magpie
+```
+
+Two methods are offered:
+
+1. **Browser sign-in (recommended)** — opens `https://freebuff.com/login?auth_code=...`, sign in with the freebuff.com account. The plugin polls `/api/auth/cli/status`, verifies the token via `/api/v1/me`, writes `credentials.json` into the account's own config dir and saves the Magpie auth entry.
+2. **Label + authToken** — paste the `authToken` from `~/.config/manicode/credentials.json` (`default.authToken`) or from a previous browser sign-in.
+
+Each account lives in its own directory so sessions do not clash:
+
+```
+~/.config/freebuff-cli-accounts/<email>/
+  credentials.json      # { "default": { "authToken", "id", "email", "name" } }
+  settings.json
+  projects/.../chats/.../freebuff-live-<pid>.json
+```
+
+Re-run `magpie plugin login freebuff-magpie` to add another account.
+
+## Plugin options
+
+```powershell
+magpie plugin options freebuff-magpie '{"cliPath":"C:\\Users\\<you>\\.config\\manicode\\freebuff.exe","model":"deepseek-v4.1-flash","timeout":600000}'
+```
 
 | Option | Default | Description |
 |---|---|---|
-| `cliPath` | `freebuff` | Path to `freebuff.exe` / `freebuff` |
-| `model` | `deepseek/deepseek-v4.1-flash` | Default model |
-| `cwd` | `process.cwd()` | Working directory passed to CLI (`--cwd`) |
-| `timeout` | `600000` | Response deadline in ms (10 min) |
-| `maxRetries` | `2` | Retries for retryable failures |
-| `email` | — | Account email used to scope session discovery |
-| `accountsDir` | `~/.config/freebuff-cli-accounts` | Root containing account folders |
-| `configDir` | — | Bridge config dir (optional) |
-| `accountConfigDir` | — | Explicit account dir → `FREEBUFF_CONFIG_DIR` |
-| `readyTimeout` | `30000` | Join timeout for CLI ready screen |
-| `keepaliveInterval` | `30000` | Keepalive interval |
-| `pollInterval` | `200` | chat-messages.json poll interval |
-| `ptyFallbackGraceMs` | `2000` | Grace before accepting PTY-only answer |
-| `cleanStaleSessions` | `true` | Remove expired live files on start/stop |
-| `debug` | `false` | Log debug lines to stderr |
+| `cliPath` | `FREEBUFF_CLI` → `~/.config/manicode/freebuff.exe` → `PATH` | Path to `freebuff.exe` / `freebuff` |
+| `model` | `deepseek/deepseek-v4.1-flash` | Internal CLI model (or short alias, see table below) |
+| `cwd` | `~/.freebuff-cli-work` | Working directory passed to CLI (`--cwd`) |
+| `timeout` | `600000` | Response deadline in ms (10 min); env `FREEBUFF_CLI_TIMEOUT_MS` |
+| `maxRetries` | `1` | Retries for retryable failures |
+| `debug` | `false` | Log debug lines to stderr; env `FREEBUFF_CLI_DEBUG=1` |
 
-## Usage
+Environment variables: `FREEBUFF_CLI`, `FREEBUFF_CLI_WORKDIR`, `FREEBUFF_CLI_MODEL`, `FREEBUFF_CLI_TIMEOUT_MS`, `FREEBUFF_CLI_DEBUG`.
+
+## Use in Magpie
+
+Select model `freebuff-magpie/freebuff` for the agent. Verify first:
+
+```powershell
+magpie provider test freebuff-magpie freebuff
+```
+
+## Standalone library usage
 
 ```typescript
 import { createFreebuffPlugin } from './dist/index.js';
@@ -98,8 +131,7 @@ const plugin = createFreebuffPlugin({
 console.log((await plugin.checkCLI()).version);
 
 const info = plugin.getSessionInfo();
-console.log(info.timeLeftText);
-console.log(info.freebucks);
+console.log(info.timeLeftText, info.freebucks);
 
 const res = await plugin.createChatCompletion({
   model: 'deepseek-v4.1-flash',
@@ -107,7 +139,6 @@ const res = await plugin.createChatCompletion({
 });
 console.log(res.choices[0].message.content);
 
-// Streaming
 for await (const chunk of plugin.createStreamingChatCompletion({
   model: 'deepseek-v4.1-flash',
   messages: [{ role: 'user', content: 'Explain X' }],
@@ -138,7 +169,7 @@ await plugin.close();
 
 ## Available models
 
-| OpenAI-style ID | Freebuff internal |
+| Short ID | Freebuff internal |
 |---|---|
 | `deepseek-v4-flash` | `deepseek/deepseek-v4-flash` |
 | `deepseek-v4.1-flash` | `deepseek/deepseek-v4.1-flash` |
@@ -153,10 +184,11 @@ await plugin.close();
 ## Architecture
 
 ```
-Magpie -> FreebuffPlugin (src/index.ts)
-             -> PTYWorker (src/pty-worker.ts)
-                   -> node-pty | Bun.spawn | child_process
-                         -> official freebuff CLI (TUI)
+Magpie -> FreebuffMagpiePlugin (src/magpie.ts)
+             -> FreebuffPlugin (src/index.ts)
+                    -> PTYWorker (src/pty-worker.ts)
+                           -> node-pty | Bun.spawn | child_process
+                                 -> official freebuff CLI (TUI)
 ```
 
 `PTYWorker` keeps the bridge-compatible event contract:

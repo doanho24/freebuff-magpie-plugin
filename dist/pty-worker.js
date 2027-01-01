@@ -984,6 +984,7 @@ export class PTYWorker {
     emittedKeys = new Map();
     ptyLineCursor = 0;
     lastChatDeltaAt = 0;
+    promptCount = 0;
     waiters = new Set();
     constructor(config, events = {}) {
         this.config = {
@@ -1067,6 +1068,7 @@ export class PTYWorker {
         this.warnedExpiry = false;
         this.answeredProbes.clear();
         this.emittedKeys.clear();
+        this.promptCount = 0;
         if (active) {
             this.applyLiveSession(active);
             // Reuse the in-process PTY when the active CLI is owned by this process.
@@ -1463,7 +1465,7 @@ export class PTYWorker {
                     continue;
                 }
             }
-            const result = await this.executePromptOnce(prompt, timeout);
+            const result = await this.executePromptOnce(prompt, timeout, options.freshChat === true);
             last = result;
             if (result.ok) {
                 this.events.onEvent?.(result);
@@ -1494,8 +1496,14 @@ export class PTYWorker {
         const base = Math.min(30000, 1000 * (2 ** attempt));
         return base + Math.floor(Math.random() * 250);
     }
-    async executePromptOnce(prompt, timeout) {
+    async executePromptOnce(prompt, timeout, freshChat = false) {
         this.busy = true;
+        if (freshChat && this.promptCount > 0) {
+            // TUI slash command `/new` (aliases n, clear, c, reset) clears the chat history.
+            this.write('/new\r');
+            await sleep(400);
+        }
+        this.promptCount += 1;
         const started = Date.now();
         const deadline = started + Math.max(15000, timeout);
         const roots = resolveChatRoot(this.config.accountsDir, this.config.configDir, this.config.email);

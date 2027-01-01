@@ -1,27 +1,27 @@
 {
   "name": "@magpie-community/freebuff-plugin",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Magpie plugin to use Freebuff free tier via official CLI PTY wrapper",
   "license": "MIT",
   "type": "module",
-  "main": "dist/index.js",
+  "main": "dist/magpie.js",
   "types": "dist/index.d.ts",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/doanho24/freebuff-magpie-plugin.git"
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./server": "./dist/magpie.js",
+    "./magpie": "./dist/magpie.js"
   },
-  "files": [
-    "dist",
-    "README.md",
-    "LICENSE"
-  ],
   "scripts": {
     "build": "tsc",
     "dev": "tsc --watch",
     "test": "node --experimental-vm-modules node_modules/ava/entrypoints/main.mjs"
   },
   "keywords": ["magpie", "freebuff", "ai", "coding-agent"],
-  "dependencies": {
+  "dependencies": {},
+  "optionalDependencies": {
     "node-pty": "^1.0.0"
   },
   "devDependencies": {

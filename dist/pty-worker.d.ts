@@ -114,6 +114,8 @@ export interface RunPromptOptions {
     timeout?: number;
     maxRetries?: number;
     conversationId?: string;
+    /** Reset the CLI chat with `/new` before sending this prompt (stateless requests). */
+    freshChat?: boolean;
 }
 export declare class PTYWorkerError extends Error {
     readonly code: FailureCode;
@@ -204,6 +206,7 @@ export declare class PTYWorker {
     private emittedKeys;
     private ptyLineCursor;
     private lastChatDeltaAt;
+    private promptCount;
     private waiters;
     constructor(config: PTYWorkerConfig, events?: PTYWorkerEvents);
     /** Return a running in-process worker for an active session, or create one. */

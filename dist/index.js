@@ -6,6 +6,8 @@
  */
 import { spawn } from 'child_process';
 import { PTYWorker, discoverActiveSessions, } from './pty-worker.js';
+import { loginWithCli, logoutAccount, startBrowserSignIn, } from './login.js';
+export * from './login.js';
 export class FreebuffPluginError extends Error {
     code;
     retryable;
@@ -17,7 +19,7 @@ export class FreebuffPluginError extends Error {
     }
 }
 // Model mapping: OpenAI-style ID -> Freebuff internal
-const MODEL_MAP = {
+export const MODEL_MAP = {
     'deepseek-v4-flash': 'deepseek/deepseek-v4-flash',
     'deepseek-v4.1-flash': 'deepseek/deepseek-v4.1-flash',
     'deepseek-v4.1-flash-fast': 'deepseek/deepseek-v4.1-flash-fast',
@@ -28,7 +30,7 @@ const MODEL_MAP = {
     'kimi-k3-eco': 'crof/kimi-k3-eco',
     'mimo-v2.5': 'mimo/mimo-v2.5',
 };
-const DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash';
+export const DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash';
 function resolveModel(requested, fallback) {
     if (requested && MODEL_MAP[requested])
         return MODEL_MAP[requested];
@@ -240,6 +242,7 @@ export class FreebuffPlugin {
                 maxRetries: this.config.maxRetries,
                 // Stateless OpenAI-style requests: do not continue a prior chat,
                 // matching freebuff-cli-bridge behavior (fresh conversation each request).
+                freshChat: true,
             });
         });
         if (!result.ok) {
@@ -313,6 +316,7 @@ export class FreebuffPlugin {
                 timeout: this.config.timeout,
                 maxRetries: this.config.maxRetries,
                 // Stateless per request (no --continue), matching freebuff-cli-bridge.
+                freshChat: true,
             });
         });
         // swallow unhandled rejection; surfaced below
@@ -379,6 +383,24 @@ export class FreebuffPlugin {
             this.worker = null;
             await worker.stop();
         }
+    }
+    /** Sign in via browser (official CLI code flow) and store the account credentials. */
+    async login(options = {}) {
+        const method = await startBrowserSignIn(options);
+        return method.callback();
+    }
+    /** Remove stored credentials and live session files for this account. */
+    async logout() {
+        await this.close();
+        return logoutAccount({
+            email: this.config.email,
+            configDir: this.config.accountConfigDir,
+            accountsDir: this.config.accountsDir,
+        });
+    }
+    /** Run the official `freebuff login` command in a terminal (interactive). */
+    async loginWithCli(env = process.env) {
+        return loginWithCli(this.config.cliPath, env);
     }
 }
 // Default export

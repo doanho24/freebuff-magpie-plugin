@@ -5,6 +5,8 @@
  * Uses PTY wrapper to interact with the TUI safely without API bans.
  */
 import { type SessionInfo } from './pty-worker.js';
+import { type MagpieAuthFailed, type MagpieAuthSuccess } from './login.js';
+export * from './login.js';
 export interface FreebuffConfig {
     cliPath?: string;
     model?: string;
@@ -61,6 +63,8 @@ export declare class FreebuffPluginError extends Error {
     readonly retryable: boolean;
     constructor(code: string, message: string, retryable?: boolean);
 }
+export declare const MODEL_MAP: Record<string, string>;
+export declare const DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash";
 /**
  * Freebuff Plugin for Magpie
  */
@@ -108,6 +112,20 @@ export declare class FreebuffPlugin {
      * Cleanup resources
      */
     close(): Promise<void>;
+    /** Sign in via browser (official CLI code flow) and store the account credentials. */
+    login(options?: {
+        open?: boolean;
+        pollMs?: number;
+        timeoutMs?: number;
+    }): Promise<MagpieAuthSuccess | MagpieAuthFailed>;
+    /** Remove stored credentials and live session files for this account. */
+    logout(): Promise<{
+        removed: string[];
+    }>;
+    /** Run the official `freebuff login` command in a terminal (interactive). */
+    loginWithCli(env?: NodeJS.ProcessEnv): Promise<{
+        code: number | null;
+    }>;
 }
 export default FreebuffPlugin;
 export declare function createFreebuffPlugin(config?: FreebuffConfig): FreebuffPlugin;

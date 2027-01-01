@@ -18,7 +18,7 @@
  *   - Keepalive (NOP + DSR liveness probe), expiry tracking and warnings
  *   - Error classification, exponential backoff retries, session info parsing
  */
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { createRequire } from 'module';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -54,6 +54,8 @@ const DEFAULT_CONFIG = {
 const ANSI_RE = /\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
 const CPR_RE = /\x1b\[(\d+);(\d+)R/;
 const READY_RE = /coding task|current task|enter a|session active|what would you like|type your message/i;
+const ADMISSION_FAIL_RE = /not enough hours|freebuff\.com\/plans|choose another model/i;
+const BOX_ONLY_RE = /^[\s─━═╭╮╯╰┌┐└┘├┤┬┴┼│║▔▁▂▃▄▅▆▇█▓▒░•·]+$/;
 const INPUT_PROMPT_RE = /(?:❯|›|>\s|>\s*$|:\s*$|\[y\/n\]|\(y\/n\)|press\s+.*\s+to)/i;
 const PROBE_RESPONSES = {
     osc10: '\x1b]10;rgb:ffff/ffff/ffff\x07',
@@ -882,6 +884,7 @@ function snapshotChatFiles(roots) {
 }
 function readChatAnswer(files, prompt, emitted) {
     const out = { answer: '', conversationId: '', userSeen: false, error: '', truncated: 0, deltas: [] };
+    const want = prompt.replace(/\r\n/g, '\n');
     for (const file of files) {
         let messages;
         try {
@@ -899,13 +902,14 @@ function readChatAnswer(files, prompt, emitted) {
             if (m?.variant !== 'user')
                 continue;
             const content = typeof m?.content === 'string' ? m.content : '';
-            if (content === prompt) {
+            const got = content.replace(/\r\n/g, '\n');
+            if (got === want) {
                 userIndex = i;
                 break;
             }
             // The CLI recorded only a suffix of what we sent: the TUI input was cut
             // off (seen with a ~280KB single PTY write arriving as "der>").
-            if (content && prompt.length > content.length && prompt.endsWith(content)) {
+            if (got && want.length > got.length && want.endsWith(got)) {
                 out.truncated = content.length;
                 out.conversationId = path.basename(path.dirname(file));
                 return out;
@@ -1129,7 +1133,15 @@ export class PTYWorker {
                     PTYWorker.instances.delete(this.activeSession.instanceId);
                 throw new PTYWorkerError('auth', failure.tail || failure.reason, false);
             }
-            if (this.parser.cursorVisible === true || READY_RE.test(this.parser.tail))
+            // The CLI emits cursor-show long before the TUI is interactive
+            // (measured ~220ms vs ~2s for the input box), so cursor visibility alone
+            // is not enough: require the ready UI text, or a settled cursor after
+            // a short grace period.
+            // The TUI repaints with cursor addressing, so the reconstructed
+            // cleanText tail often misses the placeholder; match the raw stream.
+            const readyText = READY_RE.test(this.parser.rawText.slice(-4000));
+            const settled = this.parser.cursorVisible === true && Date.now() - this.startedAt >= 2500;
+            if (readyText || settled)
                 break;
             await sleep(150);
         }
@@ -1389,22 +1401,56 @@ export class PTYWorker {
     /**
      * Deliver a prompt into the TUI input box.
      *
-     * Wrapped in bracketed paste (\x1b[200~ … \x1b[201~) so the TUI treats the
-     * whole payload as one paste event (newlines stay literal, nothing submits
-     * early), and chunked so ConPTY input buffers never drop bytes — a single
-     * ~280KB write was observed arriving as just the last 4 characters.
+     * The TUI key parser maps CR to "return" and LF to "linefeed":
+     *   - CR always submits the input box.
+     *   - LF submits too until a return/enter key has been seen once
+     *     (internal flag pE$); after that every LF inserts a literal newline.
+     *   - Meta+CR (ESC CR) inserts a newline and flips that flag without
+     *     submitting.
+     * So: prime with ESC CR, then stream the prompt chunked (a single ~280KB
+     * write was observed arriving as just the last 4 characters through
+     * ConPTY), and finally submit with CR.
      */
     async writePromptText(prompt) {
-        const PASTE_START = '\x1b[200~';
-        const PASTE_END = '\x1b[201~';
-        const CHUNK = 1000;
-        this.write(PASTE_START);
-        for (let i = 0; i < prompt.length; i += CHUNK) {
-            this.write(prompt.slice(i, i + CHUNK));
-            await sleep(5);
+        const text = prompt.replace(/\t/g, '    ').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
+        // Fast path: the TUI's Ctrl+V handler reads the Windows clipboard
+        // (powershell Get-Clipboard) and inserts the whole text in one state
+        // update. Typing 150k characters key by key costs minutes of CPU.
+        let pasted = false;
+        if (process.platform === 'win32') {
+            const tmp = path.join(os.tmpdir(), `freebuff-prompt-${process.pid}-${Date.now()}.txt`);
+            try {
+                fs.writeFileSync(tmp, text, 'utf8');
+                const quoted = tmp.replace(/'/g, "''");
+                const res = spawnSync('powershell', ['-NoProfile', '-Command', `Get-Content -Raw -LiteralPath '${quoted}' -Encoding UTF8 | Set-Clipboard`], { timeout: 20000, windowsHide: true });
+                pasted = res.status === 0;
+            }
+            catch {
+                pasted = false;
+            }
+            finally {
+                try {
+                    fs.unlinkSync(tmp);
+                }
+                catch { /* ignore */ }
+            }
         }
-        this.write(PASTE_END);
-        await sleep(30);
+        if (pasted) {
+            this.write('\x16'); // Ctrl+V -> paste action -> onPasteText(clipboard)
+            await sleep(2500);
+        }
+        else {
+            // Fallback: meta+return primes "return seen" so LF inserts newlines
+            // instead of submitting; then stream the text chunked.
+            this.write('\x1b\r');
+            await sleep(80);
+            const CHUNK = 1000;
+            for (let i = 0; i < text.length; i += CHUNK) {
+                this.write(text.slice(i, i + CHUNK));
+                await sleep(5);
+            }
+            await sleep(60);
+        }
         this.write('\r');
     }
     /** Send raw input to the CLI. */
@@ -1600,6 +1646,21 @@ export class PTYWorker {
                         conversationId = chat.conversationId;
                 }
                 if (!chatAnswer) {
+                    const screen = stripAnsi(this.parser.rawText.slice(ptyStartOffset));
+                    if (ADMISSION_FAIL_RE.test(screen)) {
+                        const match = screen.match(/Not enough hours[^\n]*/i);
+                        return {
+                            type: 'result',
+                            ok: false,
+                            text: '',
+                            conversationId: this.conversationId || '',
+                            error: match
+                                ? `Freebuff CLI refused to start a session: ${match[0].trim()}`
+                                : 'Freebuff CLI refused to start a session (quota / plan limit). Choose another model or wait for the daily reset.',
+                            code: 'quota',
+                            retryable: false,
+                        };
+                    }
                     const pty = this.pollPtyStream(started, ptyStartOffset);
                     ptyCollected.push(...pty.lines);
                     if (!chatStreaming && !chatUserSeen) {
@@ -1678,6 +1739,8 @@ export class PTYWorker {
             const lineIndex = this.ptyLineCursor + i;
             const line = fresh[i].trim();
             if (!line || UI_CHROME_RE.test(line))
+                continue;
+            if (BOX_ONLY_RE.test(line))
                 continue;
             if (STATUS_LINE_RE.test(line))
                 continue;

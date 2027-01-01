@@ -238,10 +238,15 @@ export declare class PTYWorker {
     /**
      * Deliver a prompt into the TUI input box.
      *
-     * Wrapped in bracketed paste (\x1b[200~ … \x1b[201~) so the TUI treats the
-     * whole payload as one paste event (newlines stay literal, nothing submits
-     * early), and chunked so ConPTY input buffers never drop bytes — a single
-     * ~280KB write was observed arriving as just the last 4 characters.
+     * The TUI key parser maps CR to "return" and LF to "linefeed":
+     *   - CR always submits the input box.
+     *   - LF submits too until a return/enter key has been seen once
+     *     (internal flag pE$); after that every LF inserts a literal newline.
+     *   - Meta+CR (ESC CR) inserts a newline and flips that flag without
+     *     submitting.
+     * So: prime with ESC CR, then stream the prompt chunked (a single ~280KB
+     * write was observed arriving as just the last 4 characters through
+     * ConPTY), and finally submit with CR.
      */
     private writePromptText;
     /** Send raw input to the CLI. */

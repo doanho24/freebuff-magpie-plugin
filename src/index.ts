@@ -7,6 +7,7 @@
 
 import { spawn } from 'child_process';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import {
   PTYWorker,
@@ -23,6 +24,12 @@ import {
   type MagpieAuthFailed,
   type MagpieAuthSuccess,
 } from './login.js';
+import {
+  buildCatalogEntries,
+  fetchRemoteCatalog,
+  findFreebuffAccountDir,
+  type CatalogEntry,
+} from './catalog.js';
 
 export * from './login.js';
 
@@ -132,6 +139,101 @@ export const MODEL_MAP: Record<string, string> = Object.fromEntries(
 MODEL_MAP['deepseek-v4-flash'] = 'deepseek/deepseek-v4-flash';
 MODEL_MAP['mimo-v2.5'] = 'mimo/mimo-v2.5';
 MODEL_MAP['kimi-k3'] = 'crof/kimi-k3-eco';
+
+// ---------------------------------------------------------------------------
+// Live remote catalog (refresh from the Magpie provider card or on startup)
+// ---------------------------------------------------------------------------
+
+const CATALOG_CACHE_FILE = path.join(os.homedir(), '.config', 'magpie', 'plugin-work', 'freebuff-magpie', 'catalog.json');
+const CATALOG_TTL_MS = 12 * 60 * 60 * 1000;
+
+export interface CatalogRefreshResult {
+  refreshed: boolean;
+  count: number;
+  added: string[];
+  removed: string[];
+  updatedAt: string;
+  error?: string;
+}
+
+export function applyCatalogEntries(entries: CatalogEntry[]): void {
+  if (!entries.length) return;
+  MODEL_CATALOG.splice(0, MODEL_CATALOG.length, ...entries);
+  for (const key of Object.keys(MODEL_MAP)) delete MODEL_MAP[key];
+  for (const m of MODEL_CATALOG) MODEL_MAP[m.id] = m.cliModel;
+  MODEL_MAP['deepseek-v4-flash'] = 'deepseek/deepseek-v4-flash';
+  MODEL_MAP['mimo-v2.5'] = 'mimo/mimo-v2.5';
+  MODEL_MAP['kimi-k3'] = 'crof/kimi-k3-eco';
+}
+
+function readCatalogCache(): { updatedAt: number; entries: CatalogEntry[] } | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(CATALOG_CACHE_FILE, 'utf8')) as Record<string, unknown>;
+    const list = Array.isArray(parsed?.entries) ? (parsed.entries as unknown[]) : [];
+    const entries: CatalogEntry[] = [];
+    for (const raw of list) {
+      const e = raw as Record<string, unknown>;
+      if (typeof e?.id !== 'string' || typeof e?.cliModel !== 'string' || typeof e?.name !== 'string') continue;
+      entries.push({ id: e.id, cliModel: e.cliModel, name: e.name, ...(typeof e.cliKey === 'string' ? { cliKey: e.cliKey } : {}) });
+    }
+    if (!entries.length) return null;
+    const updatedAt = Date.parse(String(parsed?.updatedAt || '')) || 0;
+    return { updatedAt, entries };
+  } catch {
+    return null;
+  }
+}
+
+/** Apply the cached catalog (if any) to the in-memory MODEL_CATALOG. */
+export function loadCatalogCache(): boolean {
+  const cached = readCatalogCache();
+  if (!cached) return false;
+  applyCatalogEntries(cached.entries);
+  return true;
+}
+
+/**
+ * Refresh MODEL_CATALOG from the Freebuff remote catalog. Without `force` it
+ * only fetches when the cache is missing or older than 12h; failures keep the
+ * current catalog unless `force` is set.
+ */
+export async function ensureCatalogFresh(options: { accountDir?: string | null; token?: string; force?: boolean; signal?: AbortSignal } = {}): Promise<CatalogRefreshResult> {
+  const cached = readCatalogCache();
+  if (cached) applyCatalogEntries(cached.entries);
+  const fresh = Boolean(cached && cached.updatedAt && Date.now() - cached.updatedAt < CATALOG_TTL_MS);
+  const stamp = cached?.updatedAt ? new Date(cached.updatedAt).toISOString() : '';
+  if (fresh && !options.force) {
+    return { refreshed: false, count: MODEL_CATALOG.length, added: [], removed: [], updatedAt: stamp };
+  }
+  const accountDir = options.accountDir || findFreebuffAccountDir();
+  if (!accountDir) {
+    const error = 'No Freebuff account directory with device-key.json found';
+    if (options.force) throw new Error(error);
+    return { refreshed: false, count: MODEL_CATALOG.length, added: [], removed: [], updatedAt: stamp, error };
+  }
+  try {
+    const remote = await fetchRemoteCatalog(accountDir, options.token, options.signal);
+    const { entries, added, removed } = buildCatalogEntries(remote.rows || [], MODEL_CATALOG);
+    if (!entries.length) throw new Error('Remote catalog has no open models');
+    applyCatalogEntries(entries);
+    const updatedAt = new Date().toISOString();
+    try {
+      fs.mkdirSync(path.dirname(CATALOG_CACHE_FILE), { recursive: true });
+      fs.writeFileSync(CATALOG_CACHE_FILE, JSON.stringify({ updatedAt, entries }, null, 2), 'utf8');
+    } catch {
+      // cache write is best-effort
+    }
+    return { refreshed: true, count: entries.length, added: added.map((e) => e.name), removed, updatedAt };
+  } catch (err) {
+    if (options.force) throw err;
+    return { refreshed: false, count: MODEL_CATALOG.length, added: [], removed: [], updatedAt: stamp, error: (err as Error).message };
+  }
+}
+
+/** Force a catalog refresh (used by the Magpie card action). */
+export async function refreshCatalogNow(options: { accountDir?: string | null; token?: string; signal?: AbortSignal } = {}): Promise<CatalogRefreshResult> {
+  return ensureCatalogFresh({ ...options, force: true });
+}
 
 export const DEFAULT_MODEL = 'deepseek/deepseek-v4-flash';
 
@@ -672,3 +774,6 @@ export default FreebuffPlugin;
 export function createFreebuffPlugin(config?: FreebuffConfig): FreebuffPlugin {
   return new FreebuffPlugin(config);
 }
+
+// Apply the last cached remote catalog at module load (sync, best-effort).
+loadCatalogCache();

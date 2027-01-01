@@ -43,6 +43,24 @@ export declare const FreebuffMagpiePlugin: (_input?: unknown, options?: Freebuff
         usage(getAuth: () => Promise<unknown> | unknown): Promise<{
             plan: string;
             windows: never[];
+            actions: {
+                id: string;
+                label: string;
+                labels: {
+                    en: string;
+                    vi: string;
+                };
+                confirm: string;
+                confirms: {
+                    en: string;
+                    vi: string;
+                };
+            }[];
+        }>;
+        action(getAuth: () => Promise<unknown> | unknown, _provider: string, input?: {
+            id?: string;
+        }): Promise<{
+            message: string;
         }>;
     };
     provider: {

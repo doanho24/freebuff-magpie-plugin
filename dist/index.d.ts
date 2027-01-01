@@ -6,6 +6,7 @@
  */
 import { type SessionInfo } from './pty-worker.js';
 import { type MagpieAuthFailed, type MagpieAuthSuccess } from './login.js';
+import { type CatalogEntry } from './catalog.js';
 export * from './login.js';
 export interface FreebuffConfig {
     cliPath?: string;
@@ -73,6 +74,34 @@ export interface ModelCatalogEntry {
 }
 export declare const MODEL_CATALOG: ModelCatalogEntry[];
 export declare const MODEL_MAP: Record<string, string>;
+export interface CatalogRefreshResult {
+    refreshed: boolean;
+    count: number;
+    added: string[];
+    removed: string[];
+    updatedAt: string;
+    error?: string;
+}
+export declare function applyCatalogEntries(entries: CatalogEntry[]): void;
+/** Apply the cached catalog (if any) to the in-memory MODEL_CATALOG. */
+export declare function loadCatalogCache(): boolean;
+/**
+ * Refresh MODEL_CATALOG from the Freebuff remote catalog. Without `force` it
+ * only fetches when the cache is missing or older than 12h; failures keep the
+ * current catalog unless `force` is set.
+ */
+export declare function ensureCatalogFresh(options?: {
+    accountDir?: string | null;
+    token?: string;
+    force?: boolean;
+    signal?: AbortSignal;
+}): Promise<CatalogRefreshResult>;
+/** Force a catalog refresh (used by the Magpie card action). */
+export declare function refreshCatalogNow(options?: {
+    accountDir?: string | null;
+    token?: string;
+    signal?: AbortSignal;
+}): Promise<CatalogRefreshResult>;
 export declare const DEFAULT_MODEL = "deepseek/deepseek-v4-flash";
 export interface ModelSelection {
     model: string;

@@ -17,6 +17,8 @@ import {
   FreebuffPlugin,
   FreebuffPluginError,
   MODEL_CATALOG,
+  ensureCatalogFresh,
+  refreshCatalogNow,
   resolveModel,
   type ChatCompletionRequest,
   type ChatMessage,
@@ -426,18 +428,43 @@ export const FreebuffMagpiePlugin = async (_input?: unknown, options?: FreebuffM
       },
       async usage(getAuth: () => Promise<unknown> | unknown) {
         const accounts = collectAccounts(await getAuth(), PROVIDER);
+        const account = accounts[0];
+        if (account) {
+          await ensureCatalogFresh({ accountDir: account.configDir, token: account.key || undefined }).catch(() => null);
+        }
         return {
           plan: accounts.length
             ? `Freebuff CLI (${accounts.length} account${accounts.length > 1 ? 's' : ''}, official client free tier)`
             : 'Freebuff CLI (not signed in)',
           windows: [],
+          actions: [
+            {
+              id: 'refresh-models',
+              label: 'Cập nhật models',
+              labels: { en: 'Refresh models', vi: 'Cập nhật models' },
+              confirm: 'Tải lại danh sách model mới nhất từ Freebuff?',
+              confirms: { en: 'Fetch the latest Freebuff model list?', vi: 'Tải lại danh sách model mới nhất từ Freebuff?' },
+            },
+          ],
         };
+      },
+      async action(getAuth: () => Promise<unknown> | unknown, _provider: string, input: { id?: string } = {}) {
+        if (input?.id !== 'refresh-models') throw new Error(`unknown action ${JSON.stringify(String(input?.id || ''))}`);
+        const accounts = collectAccounts(await getAuth(), PROVIDER);
+        const account = accounts[0];
+        if (!account) throw new Error('Freebuff is not signed in');
+        const result = await refreshCatalogNow({ accountDir: account.configDir, token: account.key || undefined });
+        const parts = [`Đã cập nhật ${result.count} model`];
+        if (result.added.length) parts.push(`mới: ${result.added.join(', ')}`);
+        if (result.removed.length) parts.push(`bỏ: ${result.removed.join(', ')}`);
+        return { message: parts.join(' · ') };
       },
     },
 
     provider: {
       id: PROVIDER,
       async models(providerConfig: Record<string, any> | undefined) {
+        await ensureCatalogFresh().catch(() => null);
         const configured = providerConfig?.models ?? {};
         const out: Record<string, unknown> = {};
         const entries = [

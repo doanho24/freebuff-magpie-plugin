@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_MODEL, FreebuffPlugin, MODEL_CATALOG, resolveModel, } from './index.js';
+import { DEFAULT_MODEL, FreebuffPlugin, MODEL_CATALOG, ensureCatalogFresh, refreshCatalogNow, resolveModel, } from './index.js';
 import { collectAccounts, startBrowserSignIn, tokenAuthMethod, } from './login.js';
 export const PROVIDER = 'freebuff-magpie';
 export const MODEL_ID = 'freebuff';
@@ -369,17 +369,46 @@ export const FreebuffMagpiePlugin = async (_input, options) => {
             },
             async usage(getAuth) {
                 const accounts = collectAccounts(await getAuth(), PROVIDER);
+                const account = accounts[0];
+                if (account) {
+                    await ensureCatalogFresh({ accountDir: account.configDir, token: account.key || undefined }).catch(() => null);
+                }
                 return {
                     plan: accounts.length
                         ? `Freebuff CLI (${accounts.length} account${accounts.length > 1 ? 's' : ''}, official client free tier)`
                         : 'Freebuff CLI (not signed in)',
                     windows: [],
+                    actions: [
+                        {
+                            id: 'refresh-models',
+                            label: 'Cập nhật models',
+                            labels: { en: 'Refresh models', vi: 'Cập nhật models' },
+                            confirm: 'Tải lại danh sách model mới nhất từ Freebuff?',
+                            confirms: { en: 'Fetch the latest Freebuff model list?', vi: 'Tải lại danh sách model mới nhất từ Freebuff?' },
+                        },
+                    ],
                 };
+            },
+            async action(getAuth, _provider, input = {}) {
+                if (input?.id !== 'refresh-models')
+                    throw new Error(`unknown action ${JSON.stringify(String(input?.id || ''))}`);
+                const accounts = collectAccounts(await getAuth(), PROVIDER);
+                const account = accounts[0];
+                if (!account)
+                    throw new Error('Freebuff is not signed in');
+                const result = await refreshCatalogNow({ accountDir: account.configDir, token: account.key || undefined });
+                const parts = [`Đã cập nhật ${result.count} model`];
+                if (result.added.length)
+                    parts.push(`mới: ${result.added.join(', ')}`);
+                if (result.removed.length)
+                    parts.push(`bỏ: ${result.removed.join(', ')}`);
+                return { message: parts.join(' · ') };
             },
         },
         provider: {
             id: PROVIDER,
             async models(providerConfig) {
+                await ensureCatalogFresh().catch(() => null);
                 const configured = providerConfig?.models ?? {};
                 const out = {};
                 const entries = [

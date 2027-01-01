@@ -21,7 +21,7 @@ export interface FreebuffMagpieOptions {
 }
 declare function findCli(override?: string): string | null;
 declare function messagesToPrompt(messages: unknown): string;
-declare function toModel(): Record<string, unknown>;
+declare function toModel(id?: string, name?: string): Record<string, unknown>;
 export declare const FreebuffMagpiePlugin: (_input?: unknown, options?: FreebuffMagpieOptions) => Promise<{
     config: (cfg: Record<string, any>) => Promise<void>;
     auth: {
@@ -47,9 +47,7 @@ export declare const FreebuffMagpiePlugin: (_input?: unknown, options?: Freebuff
     };
     provider: {
         id: string;
-        models(providerConfig: Record<string, any> | undefined): Promise<{
-            freebuff: any;
-        }>;
+        models(providerConfig: Record<string, any> | undefined): Promise<Record<string, unknown>>;
     };
 }>;
 /** Non-function helpers (Magpie loader ignores non-function exports). */
@@ -57,6 +55,7 @@ export declare const _internal: {
     PROVIDER: string;
     MODEL_ID: string;
     BASE_URL: string;
+    MODEL_CATALOG: import("./index.js").ModelCatalogEntry[];
     findCli: typeof findCli;
     messagesToPrompt: typeof messagesToPrompt;
     toModel: typeof toModel;

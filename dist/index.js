@@ -5,6 +5,8 @@
  * Uses PTY wrapper to interact with the TUI safely without API bans.
  */
 import { spawn } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
 import { PTYWorker, discoverActiveSessions, } from './pty-worker.js';
 import { loginWithCli, logoutAccount, startBrowserSignIn, } from './login.js';
 export * from './login.js';
@@ -18,25 +20,123 @@ export class FreebuffPluginError extends Error {
         this.retryable = retryable;
     }
 }
+export const MODEL_CATALOG = [
+    { id: 'deepseek-v4.1-flash', cliModel: 'deepseek/deepseek-v4-flash', name: 'DeepSeek V4.1 Flash (Balanced, 2x)', cliKey: 'm-8db1ccbba6' },
+    { id: 'deepseek-v4.1-flash-efficient', cliModel: 'deepseek/deepseek-v4-flash', name: 'DeepSeek V4.1 Flash Efficient (1x)', cliKey: 'm-61c26317cc' },
+    { id: 'deepseek-v4.1-flash-fast', cliModel: 'deepseek/deepseek-v4-flash', name: 'DeepSeek V4.1 Flash Fast (3x)', cliKey: 'm-096e75164d' },
+    { id: 'deepseek-v4-pro', cliModel: 'deepseek/deepseek-v4-pro', name: 'DeepSeek V4 Pro' },
+    { id: 'glm-5.3-flash', cliModel: 'z-ai/glm-5.3-flash', name: 'GLM 5.3 Flash' },
+    { id: 'glm-5.2', cliModel: 'z-ai/glm-5.2', name: 'GLM 5.2' },
+    { id: 'mimo-v2.6-flash-fast', cliModel: 'mimo/mimo-v2.5', name: 'MiMo v2.6 Flash Fast' },
+    { id: 'mimo-v2.6-pro', cliModel: 'mimo/mimo-v2.6-pro', name: 'MiMo 2.6 Pro' },
+    { id: 'minimax-m3', cliModel: 'minimax/minimax-m3', name: 'MiniMax M3' },
+    { id: 'gpt-5.6-luna', cliModel: 'openai/gpt-5.6-luna', name: 'GPT-5.6 Luna' },
+    { id: 'gpt-6-luna', cliModel: 'openai/gpt-6-luna', name: 'GPT-6 Luna' },
+    { id: 'gpt-6.1-sol', cliModel: 'openai/gpt-6.1-sol', name: 'GPT-6.1 Sol' },
+    { id: 'gpt-6.1-terra', cliModel: 'openai/gpt-6.1-terra', name: 'GPT-6.1 Terra' },
+    { id: 'gemini-4-argon', cliModel: 'google/gemini-4-argon', name: 'Gemini 4 Argon' },
+    { id: 'gemini-3.8-flash', cliModel: 'google/gemini-3.8-flash', name: 'Gemini 3.8 Flash' },
+    { id: 'solar-pro4', cliModel: 'upstage/solar-pro4', name: 'Solar Pro 4' },
+    { id: 'solar-mini4.5', cliModel: 'upstage/solar-mini4', name: 'Solar Mini 4.5' },
+    { id: 'codex-test', cliModel: 'openai/gpt-5.6-luna-es', name: 'Codex (test)' },
+    { id: 'kimi-k3-eco', cliModel: 'crof/kimi-k3-eco', name: 'Kimi K3' },
+    { id: 'claude-fable-5.1', cliModel: 'anthropic/claude-fable-5.1', name: 'Claude Fable 5.1' },
+    { id: 'muse-spark-1.2', cliModel: 'meta/muse-spark-1.2-contributor', name: 'Muse Spark 1.2' },
+    { id: 'muse-spark-1.3', cliModel: 'meta/muse-spark-1.3-contributor', name: 'Muse Spark 1.3' },
+    { id: 'ox-alpha', cliModel: 'stealth/ox-alpha', name: 'Ox Alpha' },
+    { id: 'space-bunny-alpha', cliModel: 'stealth/space-bunny-alpha', name: 'Space Bunny Alpha' },
+];
 // Model mapping: OpenAI-style ID -> Freebuff internal
-export const MODEL_MAP = {
-    'deepseek-v4-flash': 'deepseek/deepseek-v4-flash',
-    'deepseek-v4.1-flash': 'deepseek/deepseek-v4.1-flash',
-    'deepseek-v4.1-flash-fast': 'deepseek/deepseek-v4.1-flash-fast',
-    'deepseek-v4.1-flash-efficient': 'deepseek/deepseek-v4.1-flash-efficient',
-    'glm-5.3-flash': 'z-ai/glm-5.3-flash',
-    'solar-pro4': 'upstage/solar-pro4',
-    'solar-mini4.5': 'upstage/solar-mini4.5',
-    'kimi-k3-eco': 'crof/kimi-k3-eco',
-    'mimo-v2.5': 'mimo/mimo-v2.5',
+export const MODEL_MAP = Object.fromEntries(MODEL_CATALOG.map((m) => [m.id, m.cliModel]));
+// Legacy aliases
+MODEL_MAP['deepseek-v4-flash'] = 'deepseek/deepseek-v4-flash';
+MODEL_MAP['mimo-v2.5'] = 'mimo/mimo-v2.5';
+MODEL_MAP['kimi-k3'] = 'crof/kimi-k3-eco';
+export const DEFAULT_MODEL = 'deepseek/deepseek-v4-flash';
+const LEGACY_MODEL_ALIASES = {
+    'deepseek-v4-flash': 'deepseek-v4.1-flash',
+    'mimo-v2.5': 'mimo-v2.6-flash-fast',
+    'kimi-k3': 'kimi-k3-eco',
 };
-export const DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash';
-function resolveModel(requested, fallback) {
-    if (requested && MODEL_MAP[requested])
-        return MODEL_MAP[requested];
-    if (requested && Object.values(MODEL_MAP).includes(requested))
-        return requested;
-    return fallback || DEFAULT_MODEL;
+function findCatalogEntry(name) {
+    if (!name)
+        return undefined;
+    const direct = MODEL_CATALOG.find((m) => m.id === name);
+    if (direct)
+        return direct;
+    const legacy = LEGACY_MODEL_ALIASES[name];
+    if (legacy)
+        return MODEL_CATALOG.find((m) => m.id === legacy);
+    // Prefer an entry that carries a catalog key: several variants share the
+    // same internal id and only the key selects the right one.
+    return MODEL_CATALOG.find((m) => m.cliModel === name && m.cliKey)
+        || MODEL_CATALOG.find((m) => m.cliModel === name);
+}
+/** Resolve a request to the internal CLI id plus its remote catalog key. */
+export function resolveSelection(requested, fallback) {
+    const raw = String(requested || '').trim();
+    let entry;
+    if (raw && raw !== 'freebuff' && raw !== 'freebuff-magpie/freebuff') {
+        entry = findCatalogEntry(raw);
+        if (!entry) {
+            const slash = raw.indexOf('/');
+            if (slash > 0)
+                entry = findCatalogEntry(raw.slice(slash + 1));
+        }
+    }
+    if (!entry && fallback)
+        entry = findCatalogEntry(fallback);
+    if (!entry)
+        entry = MODEL_CATALOG[0];
+    return entry.cliKey ? { model: entry.cliModel, key: entry.cliKey } : { model: entry.cliModel };
+}
+/**
+ * Resolve a requested model (alias, internal CLI id, "freebuff" or a
+ * provider-prefixed id such as "freebuff-magpie/glm-5.3-flash") to the
+ * internal CLI model id. Unknown ids fall back to `fallback`.
+ */
+export function resolveModel(requested, fallback) {
+    return resolveSelection(requested, fallback).model;
+}
+/**
+ * Pin the CLI model by writing the account settings.json the CLI reads at
+ * startup. freebuffModel holds the internal model id and freebuffModelKey
+ * selects the remote catalog variant (pricing/quota). Without a key the CLI
+ * resolves by internal id and picks the wrong variant.
+ * Returns true when the file was changed.
+ */
+export function applyCliModelSettings(accountDir, model, key) {
+    if (!accountDir || !model)
+        return false;
+    const file = path.join(accountDir, 'settings.json');
+    const wantKey = key || undefined;
+    try {
+        fs.mkdirSync(accountDir, { recursive: true });
+        let settings = {};
+        if (fs.existsSync(file)) {
+            try {
+                const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    settings = parsed;
+                }
+            }
+            catch {
+                settings = {};
+            }
+        }
+        if (settings.freebuffModel === model && settings.freebuffModelKey === wantKey)
+            return false;
+        settings.freebuffModel = model;
+        if (wantKey)
+            settings.freebuffModelKey = wantKey;
+        else
+            delete settings.freebuffModelKey;
+        fs.writeFileSync(file, JSON.stringify(settings, null, 2), 'utf8');
+        return true;
+    }
+    catch {
+        return false;
+    }
 }
 function formatMessages(messages) {
     if (messages.length === 1 && messages[0].role === 'user') {
@@ -62,6 +162,8 @@ function estimateTokens(text) {
 export class FreebuffPlugin {
     config;
     worker = null;
+    activeModel = null;
+    activeKey = null;
     lastConversationId = null;
     listeners = new Set();
     queue = Promise.resolve();
@@ -181,11 +283,11 @@ export class FreebuffPlugin {
             });
         });
     }
-    workerConfig() {
+    workerConfig(model) {
         return {
             cliPath: this.config.cliPath,
             cwd: this.config.cwd,
-            model: this.config.model,
+            model: model || this.config.model,
             email: this.config.email,
             accountsDir: this.config.accountsDir,
             configDir: this.config.configDir,
@@ -200,11 +302,49 @@ export class FreebuffPlugin {
             debug: this.config.debug,
         };
     }
-    async ensureWorker() {
+    async ensureWorker(model, key) {
         if (this.closed)
             throw new FreebuffPluginError('closed', 'Plugin has been closed');
-        if (this.worker?.isActive())
+        const selection = resolveSelection(model || this.config.model || DEFAULT_MODEL);
+        const wanted = selection.model;
+        const wantedKey = key || selection.key || null;
+        if (this.worker?.isActive() && this.activeModel === wanted && this.activeKey === wantedKey)
             return this.worker;
+        if (this.worker) {
+            const old = this.worker;
+            this.worker = null;
+            this.activeModel = null;
+            this.activeKey = null;
+            try {
+                await old.stop();
+            }
+            catch {
+                /* old CLI already gone */
+            }
+            // Wait for the old CLI's live session file to disappear before spawning
+            // the replacement, otherwise start() sees it as another owner's session.
+            for (let i = 0; i < 20; i += 1) {
+                const live = discoverActiveSessions({
+                    email: this.config.email,
+                    accountsDir: this.config.accountsDir,
+                    configDir: this.config.configDir,
+                }).find((s) => s.isAlive && s.instanceId && s.ownerPid !== process.pid);
+                if (!live)
+                    break;
+                await new Promise((resolve) => setTimeout(resolve, 150));
+            }
+        }
+        // The CLI only reads its model from the account settings.json at startup.
+        const accountDir = this.config.accountConfigDir
+            || (this.config.email && this.config.accountsDir
+                ? path.join(this.config.accountsDir, this.config.email)
+                : null)
+            || process.env.FREEBUFF_CONFIG_DIR
+            || null;
+        const changed = applyCliModelSettings(accountDir, wanted, wantedKey);
+        if (this.config.debug) {
+            process.stderr.write(`[freebuff-plugin] model ${wanted} key=${wantedKey || '-'} (settings ${changed ? 'updated' : 'unchanged'}: ${accountDir || 'no account dir'})\n`);
+        }
         const events = {
             onEvent: (event) => {
                 for (const listener of this.listeners)
@@ -215,9 +355,11 @@ export class FreebuffPlugin {
                     process.stderr.write(`[freebuff-plugin] ${warning}\n`);
             },
         };
-        const worker = new PTYWorker(this.workerConfig(), events);
+        const worker = new PTYWorker(this.workerConfig(wanted), events);
         await worker.start();
         this.worker = worker;
+        this.activeModel = wanted;
+        this.activeKey = wantedKey;
         return worker;
     }
     /** Serialize CLI interactions — the free tier has a single slot. */
@@ -230,13 +372,14 @@ export class FreebuffPlugin {
      * Create a chat completion (non-streaming)
      */
     async createChatCompletion(request) {
-        const model = resolveModel(request.model, this.config.model);
+        const selection = resolveSelection(request.model, this.config.model);
+        const model = selection.model;
         const prompt = formatMessages(request.messages);
         if (!prompt.trim()) {
             throw new FreebuffPluginError('user_error', 'No prompt content in messages', false);
         }
         const result = await this.enqueue(async () => {
-            const worker = await this.ensureWorker();
+            const worker = await this.ensureWorker(model, selection.key);
             return worker.runPrompt(prompt, {
                 timeout: this.config.timeout,
                 maxRetries: this.config.maxRetries,
@@ -275,7 +418,8 @@ export class FreebuffPlugin {
      * Streams content/reasoning deltas as they appear in the CLI output.
      */
     async *createStreamingChatCompletion(request) {
-        const model = resolveModel(request.model, this.config.model);
+        const selection = resolveSelection(request.model, this.config.model);
+        const model = selection.model;
         const prompt = formatMessages(request.messages);
         if (!prompt.trim()) {
             throw new FreebuffPluginError('user_error', 'No prompt content in messages', false);
@@ -295,7 +439,7 @@ export class FreebuffPlugin {
             choices: [{ index: 0, delta, finish_reason: finishReason }],
         })}\n\n`;
         const runPromise = this.enqueue(async () => {
-            const worker = await this.ensureWorker();
+            const worker = await this.ensureWorker(model, selection.key);
             // Attach only when this request actually starts so queued requests
             // never receive another request's deltas.
             listener = (event) => {
@@ -381,6 +525,8 @@ export class FreebuffPlugin {
         if (this.worker) {
             const worker = this.worker;
             this.worker = null;
+            this.activeModel = null;
+            this.activeKey = null;
             await worker.stop();
         }
     }

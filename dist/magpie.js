@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_MODEL, FreebuffPlugin, MODEL_MAP, } from './index.js';
+import { DEFAULT_MODEL, FreebuffPlugin, MODEL_CATALOG, resolveModel, } from './index.js';
 import { collectAccounts, startBrowserSignIn, tokenAuthMethod, } from './login.js';
 export const PROVIDER = 'freebuff-magpie';
 export const MODEL_ID = 'freebuff';
@@ -24,7 +24,7 @@ function resolveOptions(options) {
     const opts = options ?? {};
     const envTimeout = Number(process.env.FREEBUFF_CLI_TIMEOUT_MS);
     const modelInput = String(opts.model || process.env.FREEBUFF_CLI_MODEL || '').trim();
-    const model = (modelInput && MODEL_MAP[modelInput]) || modelInput || DEFAULT_MODEL;
+    const model = resolveModel(modelInput, DEFAULT_MODEL);
     return {
         cliPath: opts.cliPath || process.env.FREEBUFF_CLI || undefined,
         cwd: opts.cwd || process.env.FREEBUFF_CLI_WORKDIR || undefined,
@@ -296,12 +296,12 @@ async function handleRequest(request, options, getAuth) {
         'retry-after': '60',
     });
 }
-function toModel() {
+function toModel(id = MODEL_ID, name = 'Freebuff CLI') {
     return {
-        id: MODEL_ID,
+        id,
         providerID: PROVIDER,
-        name: 'Freebuff CLI',
-        api: { id: MODEL_ID, url: BASE_URL, npm: SDK },
+        name,
+        api: { id, url: BASE_URL, npm: SDK },
         limit: { context: 200000, output: 0 },
         capabilities: {
             temperature: false,
@@ -381,16 +381,22 @@ export const FreebuffMagpiePlugin = async (_input, options) => {
             id: PROVIDER,
             async models(providerConfig) {
                 const configured = providerConfig?.models ?? {};
-                const model = toModel();
-                return {
-                    [MODEL_ID]: {
+                const out = {};
+                const entries = [
+                    { id: MODEL_ID, name: 'Freebuff CLI (default)' },
+                    ...MODEL_CATALOG.map((m) => ({ id: m.id, name: m.name })),
+                ];
+                for (const entry of entries) {
+                    const model = toModel(entry.id, entry.name);
+                    out[entry.id] = {
                         ...model,
-                        ...(configured[MODEL_ID] ?? {}),
-                        id: MODEL_ID,
+                        ...(configured[entry.id] ?? {}),
+                        id: entry.id,
                         providerID: PROVIDER,
                         api: model.api,
-                    },
-                };
+                    };
+                }
+                return out;
             },
         },
     };
@@ -400,6 +406,7 @@ export const _internal = {
     PROVIDER,
     MODEL_ID,
     BASE_URL,
+    MODEL_CATALOG,
     findCli,
     messagesToPrompt,
     toModel,

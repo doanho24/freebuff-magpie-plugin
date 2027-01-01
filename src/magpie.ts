@@ -16,7 +16,8 @@ import {
   DEFAULT_MODEL,
   FreebuffPlugin,
   FreebuffPluginError,
-  MODEL_MAP,
+  MODEL_CATALOG,
+  resolveModel,
   type ChatCompletionRequest,
   type ChatMessage,
 } from './index.js';
@@ -58,7 +59,7 @@ function resolveOptions(options?: FreebuffMagpieOptions): ResolvedOptions {
   const opts = options ?? {};
   const envTimeout = Number(process.env.FREEBUFF_CLI_TIMEOUT_MS);
   const modelInput = String(opts.model || process.env.FREEBUFF_CLI_MODEL || '').trim();
-  const model = (modelInput && MODEL_MAP[modelInput]) || modelInput || DEFAULT_MODEL;
+  const model = resolveModel(modelInput, DEFAULT_MODEL);
   return {
     cliPath: opts.cliPath || process.env.FREEBUFF_CLI || undefined,
     cwd: opts.cwd || process.env.FREEBUFF_CLI_WORKDIR || undefined,
@@ -349,12 +350,12 @@ async function handleRequest(
   });
 }
 
-function toModel(): Record<string, unknown> {
+function toModel(id: string = MODEL_ID, name = 'Freebuff CLI'): Record<string, unknown> {
   return {
-    id: MODEL_ID,
+    id,
     providerID: PROVIDER,
-    name: 'Freebuff CLI',
-    api: { id: MODEL_ID, url: BASE_URL, npm: SDK },
+    name,
+    api: { id, url: BASE_URL, npm: SDK },
     limit: { context: 200000, output: 0 },
     capabilities: {
       temperature: false,
@@ -438,16 +439,22 @@ export const FreebuffMagpiePlugin = async (_input?: unknown, options?: FreebuffM
       id: PROVIDER,
       async models(providerConfig: Record<string, any> | undefined) {
         const configured = providerConfig?.models ?? {};
-        const model = toModel();
-        return {
-          [MODEL_ID]: {
+        const out: Record<string, unknown> = {};
+        const entries = [
+          { id: MODEL_ID, name: 'Freebuff CLI (default)' },
+          ...MODEL_CATALOG.map((m) => ({ id: m.id, name: m.name })),
+        ];
+        for (const entry of entries) {
+          const model = toModel(entry.id, entry.name);
+          out[entry.id] = {
             ...model,
-            ...(configured[MODEL_ID] ?? {}),
-            id: MODEL_ID,
+            ...(configured[entry.id] ?? {}),
+            id: entry.id,
             providerID: PROVIDER,
             api: model.api,
-          },
-        };
+          };
+        }
+        return out;
       },
     },
   };
@@ -458,6 +465,7 @@ export const _internal = {
   PROVIDER,
   MODEL_ID,
   BASE_URL,
+  MODEL_CATALOG,
   findCli,
   messagesToPrompt,
   toModel,

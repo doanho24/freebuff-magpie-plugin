@@ -63,14 +63,45 @@ export declare class FreebuffPluginError extends Error {
     readonly retryable: boolean;
     constructor(code: string, message: string, retryable?: boolean);
 }
+export interface ModelCatalogEntry {
+    id: string;
+    cliModel: string;
+    name: string;
+    /** Remote catalog row key (freebuffModelKey). The CLI resolves pricing and
+     *  variant from this key; the internal id alone picks the wrong variant. */
+    cliKey?: string;
+}
+export declare const MODEL_CATALOG: ModelCatalogEntry[];
 export declare const MODEL_MAP: Record<string, string>;
-export declare const DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash";
+export declare const DEFAULT_MODEL = "deepseek/deepseek-v4-flash";
+export interface ModelSelection {
+    model: string;
+    key?: string;
+}
+/** Resolve a request to the internal CLI id plus its remote catalog key. */
+export declare function resolveSelection(requested?: string, fallback?: string): ModelSelection;
+/**
+ * Resolve a requested model (alias, internal CLI id, "freebuff" or a
+ * provider-prefixed id such as "freebuff-magpie/glm-5.3-flash") to the
+ * internal CLI model id. Unknown ids fall back to `fallback`.
+ */
+export declare function resolveModel(requested?: string, fallback?: string): string;
+/**
+ * Pin the CLI model by writing the account settings.json the CLI reads at
+ * startup. freebuffModel holds the internal model id and freebuffModelKey
+ * selects the remote catalog variant (pricing/quota). Without a key the CLI
+ * resolves by internal id and picks the wrong variant.
+ * Returns true when the file was changed.
+ */
+export declare function applyCliModelSettings(accountDir: string | null | undefined, model: string, key?: string | null): boolean;
 /**
  * Freebuff Plugin for Magpie
  */
 export declare class FreebuffPlugin {
     private config;
     private worker;
+    private activeModel;
+    private activeKey;
     private lastConversationId;
     private listeners;
     private queue;

@@ -38,7 +38,7 @@ export interface FreebuffConfig {
   cliPath?: string;           // Path to freebuff binary (default: 'freebuff')
   model?: string;             // Default model
   cwd?: string;               // Working directory
-  timeout?: number;           // Request timeout in ms (default: 600000)
+  timeout?: number;           // Request timeout in ms (default: 1800000)
   maxRetries?: number;        // Max retries on retryable failure (default: 2)
   heartbeatInterval?: number; // Keepalive interval (default: 30000)
   email?: string;             // Account email for session discovery
@@ -454,7 +454,7 @@ export class FreebuffPlugin {
     this.config = {
       ...config,
       model: config.model || DEFAULT_MODEL,
-      timeout: config.timeout ?? 600000,
+      timeout: config.timeout ?? 1800000,
       maxRetries: config.maxRetries ?? 2,
       cliPath: config.cliPath || 'freebuff',
       cwd: config.cwd || process.cwd(),

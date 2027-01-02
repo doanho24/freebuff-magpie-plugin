@@ -35,7 +35,7 @@ export const MODEL_ID = 'freebuff';
 const SDK = '@ai-sdk/openai-compatible';
 const BASE_URL = 'http://freebuff-magpie.invalid/v1';
 const API_KEY_PLACEHOLDER = 'freebuff-magpie';
-const DEFAULT_TIMEOUT_MS = 600000;
+const DEFAULT_TIMEOUT_MS = 1800000;
 const DEFAULT_RETRIES = 1;
 
 export interface FreebuffMagpieOptions {

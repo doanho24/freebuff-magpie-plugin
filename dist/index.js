@@ -360,7 +360,7 @@ export class FreebuffPlugin {
         this.config = {
             ...config,
             model: config.model || DEFAULT_MODEL,
-            timeout: config.timeout ?? 600000,
+            timeout: config.timeout ?? 1800000,
             maxRetries: config.maxRetries ?? 2,
             cliPath: config.cliPath || 'freebuff',
             cwd: config.cwd || process.cwd(),

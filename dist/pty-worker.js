@@ -1682,11 +1682,13 @@ export class PTYWorker {
                     const promptNorm = prompt.replace(/\s+/g, '');
                     const isEchoLine = (line) => {
                         const n = line.replace(/\s+/g, '');
-                        return n.length >= 20 && promptNorm.includes(n);
+                        return n.length >= 8 && promptNorm.includes(n);
                     };
                     const freshLines = pty.lines.filter((line) => !isEchoLine(line));
                     ptyCollected.push(...freshLines);
-                    if (!chatStreaming && !chatUserSeen) {
+                    // Only stream PTY lines once the paste echo has settled; before that
+                    // the screen is just our own prompt and must never reach the client.
+                    if (!chatStreaming && !chatUserSeen && Date.now() - started > 5000) {
                         for (const line of freshLines)
                             this.events.onEvent?.({ type: 'content', text: line });
                     }
@@ -1707,8 +1709,13 @@ export class PTYWorker {
                 }
                 if (chatAnswer)
                     break;
-                if (ptyCompletedAt && (!chatUserSeen || Date.now() - ptyCompletedAt >= this.config.ptyFallbackGraceMs))
-                    break;
+                if (ptyCompletedAt) {
+                    // Even before the chat file shows our user message, give the CLI a
+                    // real grace window: the TUI can go quiet long before it writes it.
+                    const grace = chatUserSeen ? this.config.ptyFallbackGraceMs : Math.max(this.config.ptyFallbackGraceMs, 15000);
+                    if (Date.now() - ptyCompletedAt >= grace)
+                        break;
+                }
                 if (exitCode !== null || exitSignal !== null)
                     break;
                 if (hasLoginPrompt(this.parser.rawText.slice(ptyStartOffset)))

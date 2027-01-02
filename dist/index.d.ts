@@ -123,6 +123,7 @@ export declare function resolveModel(requested?: string, fallback?: string): str
  * Returns true when the file was changed.
  */
 export declare function applyCliModelSettings(accountDir: string | null | undefined, model: string, key?: string | null): boolean;
+export declare function formatMessages(messages: ChatMessage[]): string;
 /**
  * Freebuff Plugin for Magpie
  */

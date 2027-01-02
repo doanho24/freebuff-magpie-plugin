@@ -157,6 +157,23 @@ const DAILY_RESET_PATTERNS = [
 function stripAnsi(text) {
     return String(text).replace(ANSI_RE, '');
 }
+/**
+ * True when scraped PTY text is the TUI echoing our own prompt (wrapped or
+ * truncated) rather than a model answer. Prevents the prompt echo from being
+ * returned as a successful answer when the CLI actually failed.
+ */
+function looksLikePromptEcho(answer, prompt) {
+    const a = String(answer || '').replace(/\s+/g, '');
+    if (a.length < 40)
+        return false;
+    const p = String(prompt || '').replace(/\s+/g, '');
+    if (!p)
+        return false;
+    if (p.includes(a))
+        return true;
+    const probe = a.slice(0, Math.min(240, a.length));
+    return probe.length >= 60 && p.includes(probe);
+}
 function debugLog(enabled, message) {
     if (enabled)
         process.stderr.write(`[pty-worker] ${message}\n`);
@@ -1662,15 +1679,30 @@ export class PTYWorker {
                         };
                     }
                     const pty = this.pollPtyStream(started, ptyStartOffset);
-                    ptyCollected.push(...pty.lines);
+                    const promptNorm = prompt.replace(/\s+/g, '');
+                    const isEchoLine = (line) => {
+                        const n = line.replace(/\s+/g, '');
+                        return n.length >= 20 && promptNorm.includes(n);
+                    };
+                    const freshLines = pty.lines.filter((line) => !isEchoLine(line));
+                    ptyCollected.push(...freshLines);
                     if (!chatStreaming && !chatUserSeen) {
-                        for (const line of pty.lines)
+                        for (const line of freshLines)
                             this.events.onEvent?.({ type: 'content', text: line });
                     }
                     if (pty.completed) {
-                        if (!ptyCompletedAt)
-                            ptyCompletedAt = Date.now();
-                        ptyAnswer = chatText.trim() || ptyCollected.join('\n').trim() || pty.answer;
+                        const collected = chatText.trim() || ptyCollected.join('\n').trim() || pty.answer;
+                        if (looksLikePromptEcho(collected, prompt)) {
+                            // The TUI echoed our own prompt; that is not an answer. Wait for the chat file.
+                            ptyCollected = [];
+                            ptyAnswer = '';
+                            ptyCompletedAt = 0;
+                        }
+                        else {
+                            if (!ptyCompletedAt)
+                                ptyCompletedAt = Date.now();
+                            ptyAnswer = collected;
+                        }
                     }
                 }
                 if (chatAnswer)
@@ -1691,7 +1723,7 @@ export class PTYWorker {
             this.busy = false;
             this.exitListeners.delete(onExitCapture);
         }
-        const text = chatAnswer || ptyAnswer || chatText.trim();
+        const text = chatError ? '' : chatAnswer || ptyAnswer || chatText.trim();
         if (text) {
             this.conversationId = conversationId || this.conversationId;
             return {

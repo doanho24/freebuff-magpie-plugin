@@ -320,9 +320,52 @@ export function applyCliModelSettings(accountDir: string | null | undefined, mod
   }
 }
 
-function formatMessages(messages: ChatMessage[]): string {
+// The Freebuff CLI refuses a new message whose estimated size exceeds
+// min(128000, model context) tokens (context-size-guard.ts:45). Its estimator
+// (freebuff.exe bundle) is ceil((len + (utf8Bytes - len) * 3) / 3) plus 8
+// tokens per message. We stay below that with a margin.
+const CLI_PROMPT_TOKEN_BUDGET = 118000;
+const CLI_OMIT_MARKER = (count: number): string =>
+  `[... ${count} older message(s) omitted to fit the Freebuff CLI limit ...]`;
+
+function cliCharWeight(text: string): number {
+  return text.length + (Buffer.byteLength(text, 'utf8') - text.length) * 3;
+}
+
+function cliTokens(text: string): number {
+  return Math.ceil(cliCharWeight(text) / 3) + 8;
+}
+
+function clipTextToTokens(text: string, maxTokens: number): string {
+  if (cliTokens(text) <= maxTokens) return text;
+  const marker = '\n[... truncated to fit the Freebuff CLI message limit ...]\n';
+  const cap = Math.max(600, (maxTokens - 16) * 3 - cliCharWeight(marker));
+  const headCap = Math.floor(cap * 0.6);
+  const tailCap = cap - headCap;
+  const chars = Array.from(text);
+  let head = '';
+  let used = 0;
+  for (const ch of chars) {
+    const w = ch.length + (Buffer.byteLength(ch, 'utf8') - ch.length) * 3;
+    if (used + w > headCap) break;
+    head += ch;
+    used += w;
+  }
+  let tail = '';
+  used = 0;
+  for (let i = chars.length - 1; i >= 0; i -= 1) {
+    const ch = chars[i];
+    const w = ch.length + (Buffer.byteLength(ch, 'utf8') - ch.length) * 3;
+    if (used + w > tailCap) break;
+    tail = ch + tail;
+    used += w;
+  }
+  return head + marker + tail;
+}
+
+export function formatMessages(messages: ChatMessage[]): string {
   if (messages.length === 1 && messages[0].role === 'user') {
-    return messages[0].content;
+    return clipTextToTokens(messages[0].content, CLI_PROMPT_TOKEN_BUDGET);
   }
   const parts: string[] = [];
   for (const m of messages) {
@@ -330,7 +373,38 @@ function formatMessages(messages: ChatMessage[]): string {
     else if (m.role === 'assistant') parts.push(`[assistant]\n${m.content}`);
     else parts.push(`[user]\n${m.content}`);
   }
-  return parts.join('\n\n');
+  const total = parts.reduce((sum, part) => sum + cliTokens(part), 0);
+  if (total <= CLI_PROMPT_TOKEN_BUDGET) return parts.join('\n\n');
+
+  // Keep the leading system messages (instructions) and the newest messages;
+  // drop the oldest history in the middle with a visible marker.
+  let systemEnd = 0;
+  while (systemEnd < messages.length && messages[systemEnd].role === 'system') systemEnd += 1;
+  const kept: string[] = parts.slice(0, systemEnd);
+  let used = kept.reduce((sum, part) => sum + cliTokens(part), 0);
+  const rest = parts.slice(systemEnd);
+  const tailKept: string[] = [];
+  let cut = rest.length;
+  for (let i = rest.length - 1; i >= 0; i -= 1) {
+    const cost = cliTokens(rest[i]);
+    if (used + cost > CLI_PROMPT_TOKEN_BUDGET - 48) {
+      if (tailKept.length === 0) {
+        const room = CLI_PROMPT_TOKEN_BUDGET - used - 48;
+        if (room > 200) tailKept.unshift(clipTextToTokens(rest[i], room));
+        cut = i;
+      } else {
+        cut = i + 1;
+      }
+      break;
+    }
+    used += cost;
+    tailKept.unshift(rest[i]);
+    cut = i;
+  }
+  const out: string[] = [...kept];
+  if (cut > 0) out.push(CLI_OMIT_MARKER(cut));
+  out.push(...tailKept);
+  return clipTextToTokens(out.join('\n\n'), CLI_PROMPT_TOKEN_BUDGET + 1000);
 }
 
 function estimateTokens(text: string): number {

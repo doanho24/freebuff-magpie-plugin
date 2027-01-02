@@ -276,14 +276,42 @@ export function formatMessages(messages) {
         else
             parts.push(`[user]\n${m.content}`);
     }
-    const total = parts.reduce((sum, part) => sum + cliTokens(part), 0);
+    let total = parts.reduce((sum, part) => sum + cliTokens(part), 0);
     if (total <= CLI_PROMPT_TOKEN_BUDGET)
         return parts.join('\n\n');
-    // Keep the leading system messages (instructions) and the newest messages;
-    // drop the oldest history in the middle with a visible marker.
     let systemEnd = 0;
     while (systemEnd < messages.length && messages[systemEnd].role === 'system')
         systemEnd += 1;
+    const lastIndex = parts.length - 1;
+    // Pass 1: keep every turn, shrink the bulkiest history messages first
+    // (never the newest message): head 60% + tail 40% survives with a marker.
+    const shrink = (cap) => {
+        for (;;) {
+            if (total <= CLI_PROMPT_TOKEN_BUDGET)
+                return;
+            let idx = -1;
+            let max = cap;
+            for (let i = systemEnd; i < lastIndex; i += 1) {
+                const t = cliTokens(parts[i]);
+                if (t > max) {
+                    max = t;
+                    idx = i;
+                }
+            }
+            if (idx < 0)
+                return;
+            const before = cliTokens(parts[idx]);
+            parts[idx] = clipTextToTokens(parts[idx], cap);
+            total -= before - cliTokens(parts[idx]);
+        }
+    };
+    shrink(2000);
+    if (total > CLI_PROMPT_TOKEN_BUDGET)
+        shrink(500);
+    if (total <= CLI_PROMPT_TOKEN_BUDGET)
+        return parts.join('\n\n');
+    // Pass 2: still over — keep the leading system messages and the newest
+    // messages, drop the oldest history in the middle with a visible marker.
     const kept = parts.slice(0, systemEnd);
     let used = kept.reduce((sum, part) => sum + cliTokens(part), 0);
     const rest = parts.slice(systemEnd);
